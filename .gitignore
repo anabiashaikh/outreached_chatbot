@@ -1,0 +1,29 @@
+# Python virtualenvs (never commit these)
+venv_64/
+venv/
+env/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+dist/
+build/
+
+# Environment (NEVER commit this - add env vars in Railway dashboard instead)
+.env
+
+# Temp / local-only files
+*.log
+cloudflared.exe
+start_live.py
+
+# Data files (private)
+*.xlsx
+*.csv
+*.db
+*.sqlite3
+
+# Node
+node_modules/
