@@ -1,4 +1,5 @@
 from pydantic import BaseModel
+from typing import Optional
 
 class MessageRequest(BaseModel):
     session_id: str
@@ -6,3 +7,4 @@ class MessageRequest(BaseModel):
 
 class MessageResponse(BaseModel):
     reply: str
+    session_id: Optional[str] = None

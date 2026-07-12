@@ -35,6 +35,16 @@ async def init_db():
                 FOREIGN KEY(lead_id) REFERENCES leads(lead_id)
             )
         """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS chat_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT,
+                role TEXT,
+                content TEXT,
+                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY(session_id) REFERENCES sessions(session_id)
+            )
+        """)
         await db.commit()
 
 async def get_lead_text(lead_id: str) -> str:
@@ -123,3 +133,49 @@ async def get_pipeline_stats():
         async with db.execute("SELECT COUNT(*) FROM leads WHERE email_sent = 1") as c:
             emailed = (await c.fetchone())[0]
     return {"total": total, "scraped": scraped, "emailed": emailed}
+
+async def add_message_to_history(session_id: str, role: str, content: str):
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute("""
+            INSERT INTO chat_history (session_id, role, content)
+            VALUES (?, ?, ?)
+        """, (session_id, role, content))
+        await db.commit()
+
+async def get_chat_history(session_id: str):
+    async with aiosqlite.connect(DB_NAME) as db:
+        async with db.execute("""
+            SELECT role, content, timestamp 
+            FROM chat_history 
+            WHERE session_id = ? 
+            ORDER BY timestamp ASC
+        """, (session_id,)) as cursor:
+            rows = await cursor.fetchall()
+            return [{"role": r[0], "content": r[1], "timestamp": r[2]} for r in rows]
+
+async def get_all_sessions_for_lead(lead_id: str):
+    async with aiosqlite.connect(DB_NAME) as db:
+        async with db.execute("""
+            SELECT session_id, message_count 
+            FROM sessions 
+            WHERE lead_id = ? 
+            ORDER BY rowid DESC
+        """, (lead_id,)) as cursor:
+            rows = await cursor.fetchall()
+            return [{"session_id": r[0], "message_count": r[1]} for r in rows]
+
+async def verify_lead_login(email: str) -> str:
+    """Returns lead_id if email matches, else None"""
+    async with aiosqlite.connect(DB_NAME) as db:
+        async with db.execute("SELECT lead_id FROM leads WHERE email = ?", (email.strip(),)) as cursor:
+            row = await cursor.fetchone()
+            if row:
+                return row[0]
+    return None
+
+async def get_all_leads():
+    """Returns a list of all leads for the admin dashboard"""
+    async with aiosqlite.connect(DB_NAME) as db:
+        async with db.execute("SELECT lead_id, company_name, email, is_scraped, email_sent FROM leads ORDER BY rowid DESC") as cursor:
+            rows = await cursor.fetchall()
+            return [{"lead_id": r[0], "company_name": r[1], "email": r[2], "is_scraped": bool(r[3]), "email_sent": bool(r[4])} for r in rows]
