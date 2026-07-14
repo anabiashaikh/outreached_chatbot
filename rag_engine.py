@@ -84,7 +84,7 @@ async def generate_answer(context: str, query: str) -> str:
 
     try:
         response = await client.aio.models.generate_content(
-            model='models/gemini-2.5-flash',
+            model='gemini-2.5-flash',
             contents=prompt
         )
         return response.text

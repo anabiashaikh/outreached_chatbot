@@ -6,10 +6,9 @@ from typing import Optional
 from fastapi import FastAPI, Request, Response, HTTPException, Cookie, Form, Depends
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
-import aiosqlite
 
 from database import (
-    DB_NAME, init_db, get_lead_text, init_session, get_session_count, 
+    init_pool, close_pool, init_db, get_lead_text, init_session, get_session_count, 
     atomic_increment_count, seed_dummy_data, add_message_to_history,
     get_chat_history, get_all_sessions_for_lead, verify_lead_login, 
     get_all_leads, get_pipeline_stats
@@ -37,8 +36,13 @@ app.add_middleware(
 
 @app.on_event("startup")
 async def startup_event():
+    await init_pool()
     await init_db()
     await seed_dummy_data()
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    await close_pool()
 
 # ---------------------------------------------------------
 # DEPENDENCIES
@@ -113,9 +117,11 @@ async def message_endpoint(req: MessageRequest, request: Request, response: Resp
     is_new = False
     if not session_id:
         session_id = str(uuid.uuid4())
-        await init_session(session_id, lead_id)
         is_new = True
         response.set_cookie(key="session_id", value=session_id, httponly=False)
+        
+    # Always ensure session exists in DB (fixes errors with old cookies after migration)
+    await init_session(session_id, lead_id)
 
     current_count = await get_session_count(session_id)
     if current_count >= 20:

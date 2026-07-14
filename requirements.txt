@@ -1,8 +1,7 @@
 fastapi
-uvicorn[standard]
-aiosqlite
+uvicorn
+asyncpg
 google-genai
-faiss-cpu
 cachetools
 numpy<2.0.0
 pydantic

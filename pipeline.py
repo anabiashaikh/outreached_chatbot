@@ -19,7 +19,6 @@ import asyncio
 import sys
 import re
 import os
-import aiosqlite
 import httpx
 from bs4 import BeautifulSoup
 import openpyxl
@@ -27,7 +26,8 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from database import DB_NAME, init_db, get_leads_pending_email, mark_email_sent, get_pipeline_stats
+from database import init_pool, close_pool, init_db, get_leads_pending_email, mark_email_sent, get_pipeline_stats
+import database
 from mailer import send_email_async, test_smtp_connection
 
 # -- Config -----------------------------------------------------------
@@ -71,7 +71,11 @@ async def import_leads(xlsx_path: str) -> int:
         return 0
 
     count = 0
-    async with aiosqlite.connect(DB_NAME) as db:
+    if not database.pool:
+        print("ERROR: Database pool is not initialized.")
+        return 0
+    
+    async with database.pool.acquire() as db:
         for row in sheet.iter_rows(min_row=2, values_only=True):
             url = str(row[url_col]).strip() if row[url_col] else None
             if not url or url.lower() in ("none", "n/a", ""):
@@ -91,15 +95,13 @@ async def import_leads(xlsx_path: str) -> int:
 
             await db.execute("""
                 INSERT INTO leads (lead_id, company_name, website_url, email, is_scraped, email_sent)
-                VALUES (?, ?, ?, ?, 0, 0)
+                VALUES ($1, $2, $3, $4, FALSE, FALSE)
                 ON CONFLICT(lead_id) DO UPDATE SET
-                    website_url  = COALESCE(excluded.website_url, website_url),
-                    email        = COALESCE(excluded.email, email),
-                    company_name = COALESCE(excluded.company_name, company_name)
-            """, (lead_id, company_name, url, email))
+                    website_url  = COALESCE(excluded.website_url, leads.website_url),
+                    email        = COALESCE(excluded.email, leads.email),
+                    company_name = COALESCE(excluded.company_name, leads.company_name)
+            """, lead_id, company_name, url, email)
             count += 1
-
-        await db.commit()
 
     print(f"   OK: Imported {count} leads.")
     return count
@@ -121,6 +123,7 @@ async def scrape_one(client: httpx.AsyncClient, sem: asyncio.Semaphore,
                 text = soup.get_text(separator=" ", strip=True)
                 if len(text) > MAX_TEXT_LENGTH:
                     text = text[:MAX_TEXT_LENGTH]
+                text = text.replace('\x00', '')
                 return lead_id, text
             except Exception as e:
                 if attempt == 0:
@@ -134,11 +137,12 @@ async def scrape_all_leads() -> int:
     """Fetch all unscraped leads and scrape them concurrently."""
     print("\n[PHASE 2] Scraping websites...")
 
-    async with aiosqlite.connect(DB_NAME) as db:
-        async with db.execute(
-            "SELECT lead_id, website_url FROM leads WHERE is_scraped = 0 AND website_url IS NOT NULL"
-        ) as cursor:
-            pending = await cursor.fetchall()
+    if not database.pool: return 0
+
+    async with database.pool.acquire() as db:
+        pending = await db.fetch(
+            "SELECT lead_id, website_url FROM leads WHERE is_scraped = FALSE AND website_url IS NOT NULL"
+        )
 
     if not pending:
         print("   OK: All leads already scraped -- skipping.")
@@ -154,12 +158,11 @@ async def scrape_all_leads() -> int:
         for coro in asyncio.as_completed(tasks):
             lead_id, text = await coro
             if text:
-                async with aiosqlite.connect(DB_NAME) as db:
+                async with database.pool.acquire() as db:
                     await db.execute(
-                        "UPDATE leads SET scraped_text = ?, is_scraped = 1 WHERE lead_id = ?",
-                        (text, lead_id)
+                        "UPDATE leads SET scraped_text = $1, is_scraped = TRUE WHERE lead_id = $2",
+                        text, lead_id
                     )
-                    await db.commit()
                 print(f"   SCRAPED: {lead_id}")
                 success_count += 1
             else:
@@ -228,6 +231,7 @@ async def main():
     print("  OUTREACH CHATBOT PIPELINE")
     print("=" * 60)
 
+    await init_pool()
     await init_db()
 
     if xlsx_path:
@@ -239,7 +243,7 @@ async def main():
     print(f"\nDatabase: {stats['total']} total | {stats['scraped']} scraped | {stats['emailed']} emailed")
 
     await scrape_all_leads()
-    await send_all_emails(test_mode=test_mode, test_email=test_email)
+    # await send_all_emails(test_mode=test_mode, test_email=test_email)
 
     stats = await get_pipeline_stats()
     print("\n" + "=" * 60)
@@ -248,6 +252,8 @@ async def main():
     print(f"     Scraped     : {stats['scraped']}")
     print(f"     Emails sent : {stats['emailed']}")
     print("=" * 60)
+    
+    await close_pool()
 
 
 if __name__ == "__main__":
